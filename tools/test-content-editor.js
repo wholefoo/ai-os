@@ -26,21 +26,31 @@ const escapeHtml = (s) => String(s == null ? '' : s)
 
 // unsaved: [{path, value}] — the data-path elements wsCollectContent() would currently find in the
 // DOM, standing in for text typed but not yet saved.
-function harness(plan, unsaved) {
-  const pane = { innerHTML: '' };
+// dyn: what is typed in the "Dynamic pages" inputs. A redraw replaces them with empty ones, as
+// setting innerHTML does in the browser.
+function harness(plan, unsaved, dyn) {
+  let dynEls = {};
+  const setDyn = (values) => { dynEls = Object.fromEntries(['wsDynSource', 'wsDynPrefix', 'wsDynCsv'].map((id) => [id, { value: values[id] || '' }])); };
+  const pane = { html: '', get innerHTML() { return this.html; }, set innerHTML(v) { this.html = v; setDyn({}); } };
+  setDyn(dyn || {});
+  const focused = [];
   const elements = (unsaved || []).map(({ path, value }) => ({
     getAttribute: (name) => (name === 'data-path' ? path : null),
     value,
   }));
   const fakeDocument = {
-    getElementById: (id) => (id === 'wsContentPane' ? pane : null),
+    getElementById: (id) => (id === 'wsContentPane' ? pane : dynEls[id] || null),
+    querySelector: (sel) => {
+      const attr = (sel.match(/^#wsContentPane \[(data-path="[^"]+")\]$/) || [])[1];
+      return attr && pane.innerHTML.includes(attr) ? { focus: () => focused.push(attr) } : null;
+    },
     querySelectorAll: () => elements,
   };
   const wsState = { plan };
   const api = new Function('document', 'escapeHtml', 'wsState',
     slice + '\nreturn { wsRenderContentForm, wsCollectContent, wsAddAnswerBlock, wsRemoveAnswerSection };'
   )(fakeDocument, escapeHtml, wsState);
-  return { pane, wsState, api };
+  return { pane, wsState, api, focused, dyn: () => Object.fromEntries(Object.entries(dynEls).map(([id, el]) => [id, el.value])) };
 }
 
 // --- 1: the form always shows heading + body + hint + Remove for an answer block, even empty -------
@@ -60,6 +70,24 @@ h2.api.wsRenderContentForm(filledPlan);
 assert(h2.pane.innerHTML.includes('Ship &lt;script&gt;?'), 'a filled heading carries its (escaped) text');
 assert(h2.pane.innerHTML.includes('Yes, &lt;b&gt;we do&lt;/b&gt;.'), 'a filled body carries its (escaped) text');
 assert(!h2.pane.innerHTML.includes('Write the question people ask'), 'a filled block shows no hint text');
+
+// A block that did not come from the button: no heading key, or numbers for text. The form must open.
+for (const s of [{ type: 'answer' }, { type: 'answer', body: 24 }, { type: 'answer', heading: 24, body: '' }, { type: 'answer', heading: null, body: 0 }]) {
+  const h = harness({ pages: [{ path: '/', sections: [s] }] });
+  h.api.wsRenderContentForm(h.wsState.plan);
+  assert(h.pane.innerHTML.includes('data-path="pages.0.sections.0.heading"') && h.pane.innerHTML.includes('data-path="pages.0.sections.0.body"'),
+    `the form opens and shows both fields for ${JSON.stringify(s)}`);
+  assert(h.pane.innerHTML.includes('Write the question people ask') === (Object.keys(s).length === 1), `hint only when both are blank: ${JSON.stringify(s)}`);
+}
+
+// Add and Remove keep what is typed in "Dynamic pages", and Add goes to the new block.
+const typedDyn = { wsDynSource: '1', wsDynPrefix: 'areas', wsDynCsv: 'slug,city\nmesa,Mesa' };
+const hd = harness({ pages: [{ path: '/', sections: [{ type: 'hero', heading: 'Hi' }] }, { path: '/b', sections: [] }] }, [], typedDyn);
+hd.api.wsAddAnswerBlock(0);
+assert(JSON.stringify(hd.dyn()) === JSON.stringify(typedDyn), 'Add keeps the unsaved "Dynamic pages" fields');
+assert(hd.focused.join() === 'data-path="pages.0.sections.1.heading"', 'Add moves to the new block\'s heading field');
+hd.api.wsRemoveAnswerSection(0, 1);
+assert(JSON.stringify(hd.dyn()) === JSON.stringify(typedDyn), 'Remove keeps the unsaved "Dynamic pages" fields');
 
 // --- 2: Add collects unsaved edits FIRST, then inserts right after the hero -------------------------
 const twoSections = { pages: [{ path: '/', title: 'Home', sections: [

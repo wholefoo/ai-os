@@ -815,7 +815,7 @@ function wsRenderContentForm(plan) {
     (page.sections || []).forEach((s, j) => {
       const base = `pages.${i}.sections.${j}`;
       out.push(`<div class="ws-cfield" style="border-top:1px dashed var(--border,#2a2a3a);padding-top:8px;margin-top:8px;"><label>${escapeHtml((s.type || 'section').toUpperCase())}</label></div>`);
-      if (s.heading != null) out.push(wsCField('Heading', `${base}.heading`, s.heading));
+      if (s.heading != null || s.type === 'answer') out.push(wsCField('Heading', `${base}.heading`, s.heading));
       if (s.subheading != null) out.push(wsCField('Subheading', `${base}.subheading`, s.subheading, true));
       if (s.type === 'hero' || s.type === 'cta') {
         out.push(wsCField('Button text', `${base}.cta.label`, (s.cta || {}).label));
@@ -835,7 +835,7 @@ function wsRenderContentForm(plan) {
       }
       if (s.type === 'answer') {
         out.push(wsCField('Direct answer', `${base}.body`, s.body, true));
-        if (!(s.heading || '').trim() && !(s.body || '').trim()) {
+        if (![s.heading, s.body].some((v) => String(v ?? '').trim())) {
           out.push('<p class="ws-hint">Write the question people ask, ending with ?, then answer it in one or two sentences.</p>');
         }
         out.push(`<button class="btn btn-sm btn-danger" onclick="wsRemoveAnswerSection(${i}, ${j})">Remove</button>`);
@@ -945,6 +945,18 @@ function wsCollectContent() {
   return plan;
 }
 
+function wsRedrawContent(plan) {
+  // The "Dynamic pages" inputs have ids, not data-path, so wsCollectContent does not see them.
+  // Carry them across the redraw, or rows that were pasted but not applied yet are lost.
+  const typed = ['wsDynSource', 'wsDynPrefix', 'wsDynCsv'].map((id) => [id, (document.getElementById(id) || {}).value]);
+  wsState.plan = plan;
+  wsRenderContentForm(plan);
+  typed.forEach(([id, value]) => {
+    const el = document.getElementById(id);
+    if (el && value != null) el.value = value;
+  });
+}
+
 // Add/remove an answer block (docs/web-studio-redblue-gap.md item 4a-ii). Neither saves nor
 // rebuilds — both collect whatever is typed but not yet saved (wsCollectContent), mutate only the
 // targeted page's sections, and redraw. Nothing reaches the server until the Save button is pressed.
@@ -956,16 +968,17 @@ function wsAddAnswerBlock(pageIdx) {
   const heroAt = sections.findIndex((s) => s && s.type === 'hero');
   const at = heroAt === -1 ? 0 : heroAt + 1;
   sections.splice(at, 0, { type: 'answer', heading: '', body: '' });
-  wsState.plan = plan;
-  wsRenderContentForm(plan);
+  wsRedrawContent(plan);
+  // The button is at the end of the page's fields and the block near the start: go to it.
+  const field = document.querySelector(`#wsContentPane [data-path="pages.${pageIdx}.sections.${at}.heading"]`);
+  if (field) field.focus();
 }
 
 function wsRemoveAnswerSection(pageIdx, sectionIdx) {
   const plan = wsCollectContent();
   const sections = ((plan.pages || [])[pageIdx] || {}).sections || [];
   if (sections[sectionIdx] && sections[sectionIdx].type === 'answer') sections.splice(sectionIdx, 1);
-  wsState.plan = plan;
-  wsRenderContentForm(plan);
+  wsRedrawContent(plan);
 }
 
 async function wsSaveContent() {
