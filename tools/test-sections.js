@@ -39,6 +39,15 @@ assert(answerEmpty === '', 'answer with neither heading nor body renders nothing
 const answerMissing = renderSection({ type: 'answer' }, {});
 assert(answerMissing === '', 'answer with missing heading/body fields renders nothing at all');
 
+// One reading of the fields for the card and the structured data: a number is text in both.
+const answerNumber = { type: 'answer', heading: ' How many hours? ', body: 24 };
+assert(renderSection(answerNumber, {}).includes('>24</p>') && renderSection(answerNumber, {}).includes('>How many hours?</h2>'), 'answer shows a numeric body, and trims');
+assert(aeoEmit.faqLdObject({ sections: [answerNumber] }).mainEntity[0].acceptedAnswer.text === '24', 'and the structured data says the same');
+for (const v of [null, false, NaN, {}, [], '  ']) {
+  const s = { type: 'answer', heading: 'Q?', body: v };
+  assert(!renderSection(s, {}).includes('<p') && aeoEmit.faqLdObject({ sections: [s] }) === null, `a body of ${JSON.stringify(v)} is no answer in either`);
+}
+
 const stats = renderSection({ type: 'stats', items: [{ value: '1,200+', label: 'patients served' }] }, {});
 assert(stats.includes('1,200+') && stats.includes('patients served'), 'stats render');
 
@@ -86,6 +95,13 @@ const blankHeading = aeoEmit.faqLdObject({ sections: [{ type: 'answer', heading:
 const blankBody = aeoEmit.faqLdObject({ sections: [{ type: 'answer', heading: 'Is this blank?', body: '' }] });
 const blankBoth = aeoEmit.faqLdObject({ sections: [{ type: 'answer', heading: '', body: '' }] });
 assert(blankHeading === null && blankBody === null && blankBoth === null, 'a blank heading, blank body, or both excludes the answer section from FAQPage');
+
+// The structured data the PAGE carries, read back out of renderPage's own output.
+const pageSource = renderPage(pageAnswerAfter, undefined, { siteName: 'T', pages: [pageAnswerAfter] });
+const pageNodes = [].concat(JSON.parse(pageSource.match(/^const pageLd = (.*);$/m)[1]));
+assert(pageNodes.filter((n) => n['@type'] === 'FAQPage').length === 1 && !pageSource.includes('QAPage'), 'a rendered faq + answer page carries exactly one FAQPage and no QAPage');
+const pageAudit = VG.auditGraph(`<html><head><script type="application/ld+json">${JSON.stringify(pageNodes).replace(/</g, '\\u003c')}</script></head></html>`);
+assert(pageAudit.blockCount === 1 && pageAudit.problems.length === 0, 'auditGraph reports zero problems for the structured data of the rendered page');
 
 // auditGraph reports zero problems against the real faqLdObject output for the mixed fixture
 const ldScript = `<script type="application/ld+json">${JSON.stringify(ldAfter)}</script>`;
