@@ -2119,6 +2119,14 @@ app.post('/api/provenance/verify', heavyLimiter, (req, res) => {
 // Every key this instance has signed with, with status — so a verifier elsewhere can accept a
 // sidecar signed under a retired key and reject one signed under a revoked key. Served even while
 // the private key is missing: verification of what was already published must not depend on it.
+// A domain that has no vhost yet lands on this app. Answer its ACME challenge (and the pre-publish
+// check in lib/web-studio/dns.js) from the same webroot nginx serves. These files are public by design.
+app.get('/.well-known/acme-challenge/:name', (req, res) => {
+  const body = webStudioDns.readChallenge(req.params.name);
+  if (body === null) return res.status(404).type('text/plain').send('Not found');
+  res.set('Cache-Control', 'no-store').type('text/plain').send(body);
+});
+
 app.get('/.well-known/provenance-keys.json', (req, res) => {
   const ring = provenanceLib.loadKeyring(PROVENANCE_DIR);
   if (!ring.length && !provenanceKeys) return res.status(503).json({ error: 'provenance not initialized' });
