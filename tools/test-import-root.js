@@ -21,7 +21,7 @@ const path = require('path');
 const AdmZip = require('adm-zip');
 const testUtil = require('./test-util');
 testUtil.requireFinish();   // an awaited promise that never settles must FAIL, not exit 0 mid-suite
-const { findStaticRoot, importToWorkspace, isUnbuiltAppShell } = require('../lib/web-studio/import');
+const { findStaticRoot, importToWorkspace, isUnbuiltAppShell, isServerTemplate } = require('../lib/web-studio/import');
 const { staticBuild } = require('../lib/web-studio/build');
 
 let pass = 0;
@@ -123,6 +123,35 @@ const viteRepo = (root) => {
       assert.ok(fs.existsSync(path.join(ws, 'src', 'assets', 'index-a1b2c3.js')));
       assert.ok(fs.existsSync(path.join(ws, 'src', 'favicon.png')), 'the favicon that 404ed in the incident is present');
       assert.strictEqual(staticBuild(ws).ok, true);
+    });
+
+    // --- server templates (the Flask app of 2026-12-25) ------------------------------------------------
+    await ok('recognises server templates, wherever the tag is', () => {
+      for (const html of ['{% extends "base.html" %}\n{% block title %}Home{% endblock %}', '<!doctype html><body>{% if user %}Hi{% endif %}</body>', '<html>{%- include "nav.html" -%}</html>', '<link href="{% static \'a.css\' %}">', '<pre>x</pre><p>{% for a in b %}{{ a }}{% endfor %}</p>']) {
+        const d = tmp(); put(d, 'index.html', html);
+        assert.strictEqual(isServerTemplate(d), true, html);
+      }
+    });
+    await ok('does NOT flag finished pages: Vue/Angular braces, code shown to readers, scripts, percent signs', () => {
+      for (const html of ['<div id="app">{{ message }}</div>', '<h1>Jinja</h1><pre>{% extends "x" %}</pre><p>Use <code class="a">{% if x %}</code></p>', '<script>var t = "{% if x %}";</script>', '<!-- {% include x %} --><p>ok</p>', '<style>@keyframes a{0%{top:0}50%{top:1px}}</style>', '<p>up {% 5 %} today</p>', '']) {
+        const d = tmp(); put(d, 'index.html', html);
+        assert.strictEqual(isServerTemplate(d), false, html);
+      }
+      assert.strictEqual(isServerTemplate(tmp()), false, 'no index.html');
+    });
+    await ok('an app\'s source is refused with the reason, and nothing is published', async () => {
+      const z = new AdmZip();
+      for (const [n, b] of Object.entries({ 'website/app.py': 'x', 'website/static/css/a.css': 'a{}', 'website/templates/base.html': '<html>', 'website/templates/index.html': '{% extends "base.html" %}' })) z.addFile(n, Buffer.from(b));
+      const ws = tmp();
+      const r = await importToWorkspace({ workspaceDir: ws, zipBuffer: z.toBuffer() });
+      assert.ok(!r.ok && !r.hasIndex && /source code of an app/.test(r.reason), String(r.reason));
+      assert.strictEqual(staticBuild(ws).ok, false);
+    });
+    await ok('an app that also holds its finished pages publishes those', () => {
+      const d = tmp(); put(d, 'templates/index.html', '{% extends "base.html" %}'); put(d, 'exported/html/index.html', '<h1>real</h1>');
+      assert.strictEqual(findStaticRoot(d), path.join(d, 'exported', 'html'));
+      const e = tmp(); put(e, 'index.html', '{% extends "base.html" %}'); put(e, 'dist/index.html', '<h1>real</h1>');
+      assert.strictEqual(findStaticRoot(e), path.join(e, 'dist'));
     });
 
     console.log(`\n${pass} assertions`);
