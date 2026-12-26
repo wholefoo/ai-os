@@ -59,6 +59,31 @@ t('neutralises braces in body markup (Astro parses {expr} as code)', () => {
   assert.ok(out.includes('&#123;') && out.includes('&#125;'), 'braces were not entity-encoded: ' + out);
 });
 
+t('braces in ordinary text fields are neutralised in every section type', () => {
+  const B = 'a {b} c';
+  const item = { title: B, body: B, quote: B, name: B, role: B, bio: B, price: B, period: B, features: [B], cta: { label: B, href: '/x?a={b}' }, q: B, a: B, value: B, label: B, excerpt: B, meta: B, tags: [{ label: B, href: '/t/{b}' }], href: '/x?a={b}', image: '/i/{b}.png', duration: B, count: 1 };
+  // Read from the source, so a section type added later is covered too.
+  const src = require('fs').readFileSync(require.resolve('../lib/web-studio/pipeline'), 'utf8').replace(/\r\n/g, '\n');
+  const block = src.slice(src.indexOf('const SECTIONS = {'), src.indexOf('\n};\n', src.indexOf('const SECTIONS = {')));
+  const types = [...block.matchAll(/^  '?([\w-]+)'?\(s\) \{/gm)].map((m) => m[1]);
+  assert.ok(types.length >= 17 && types.includes('hero') && types.includes('article'), 'section types not found: ' + types);
+  for (const type of types) {
+    for (const opts of [{}, { leadEndpoint: 'https://x.test/lead', bookingEndpoint: 'https://x.test/book', bookingSlots: [B] }]) {
+      const out = renderSection({ type, heading: B, subheading: B, body: B, intro: B, blurb: B, button: B, eyebrow: B, standfirst: B, meta: B, emptyText: B, ctaLabel: B, email: 'a{b}@x.test', cta: item.cta, items: [item], posts: [item], tags: item.tags, image: item.image, imageAlt: B, html: '<p>' + B + '</p>', source: { url: 'https://x.test/{b}', label: B } }, opts);
+      const text = out.replace(/<script[^>]*is:inline[^>]*>[\s\S]*?<\/script>/g, '');
+      if (type === 'newsletter' && !opts.leadEndpoint) { assert.strictEqual(out, ''); continue; }   // no form without an endpoint
+      assert.ok(out.includes('a &#123;b&#125; c'), type + ': the text is missing');
+      assert.ok(!/[{}]/.test(text), type + ': a bare brace reached the template: ' + (text.match(/.{0,60}[{}].{0,30}/) || [])[0]);
+    }
+  }
+});
+
+t('braces in the site name, menu and footer are neutralised', () => {
+  const out = renderBase({ siteName: 'N {b}', footer: 'F {b}', nav: [{ label: 'M {b}', href: '/m' }], pages: [] });
+  for (const s of ['N &#123;b&#125;', 'F &#123;b&#125;', 'M &#123;b&#125;']) assert.ok(out.includes(s), 'missing ' + s);
+  assert.ok(!/>\s*[NFM] \{b\}/.test(out), 'a bare brace in the layout text');
+});
+
 t('astroSafe leaves ordinary markup alone', () => {
   assert.strictEqual(astroSafe('<p>plain</p>'), '<p>plain</p>');
   assert.strictEqual(astroSafe(null), '');
