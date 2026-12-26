@@ -40,6 +40,7 @@ function loadWebStudio() {
     });
     on('wsImportZipBtn', 'click', wsImportZip);
     on('wsImportGhBtn', 'click', wsImportGithub);
+    on('wsUpdateZipBtn', 'click', wsUpdateZip);
     on('wsBackBtn', 'click', wsBack);
     on('wsSaveBtn', 'click', wsSave);
     on('wsBuildBtn', 'click', wsBuild);
@@ -353,23 +354,55 @@ async function wsDelete(id) {
 }
 
 // ---------- import (host a site as-is) ----------
+// Binary body: fetchJSON would JSON-stringify it, so this is a raw POST with cookie + Bearer auth.
+async function wsUploadZip(url, file) {
+  const headers = { 'Content-Type': 'application/zip' };
+  const token = localStorage.getItem('ai-os-token');
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  try {
+    const res = await fetch(url, { method: 'POST', credentials: 'same-origin', headers, body: await file.arrayBuffer() });
+    return await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  } catch (e) { return { error: e.message }; }
+}
+
+// Only an imported site has files that a ZIP can replace.
+function wsRenderUpdateZip(site) {
+  const panel = document.getElementById('wsUpdateZipPanel');
+  if (panel) panel.style.display = site.kind === 'imported' ? '' : 'none';
+}
+
+async function wsUpdateZip() {
+  const site = wsState.currentSite;
+  const fileEl = document.getElementById('wsUpdateZipFile');
+  const btn = document.getElementById('wsUpdateZipBtn');
+  const file = fileEl.files && fileEl.files[0];
+  const hint = (t) => { if (wsState.currentId === site.id) document.getElementById('wsUpdateZipHint').textContent = t; };
+  if (!file) { hint('Choose a .zip file first.'); return; }
+  if (!window.confirm(`Replace all files of "${site.name}" with ${file.name}?\n\nChanges made here in the Code tab are replaced too.${site.published ? ' The live site stays as it is until you re-publish.' : ''}`)) return;
+  btn.disabled = true;
+  hint(`Uploading and checking ${file.name}…`);
+  const r = await wsUploadZip(`/api/web-studio/sites/${site.id}/update-archive`, file);
+  btn.disabled = false;
+  if (r.error) { hint(`Not updated, the site is unchanged. ${r.error}`); return; }
+  if (wsState.currentId !== site.id) return;
+  fileEl.value = '';
+  wsState.currentSite = r.site;
+  wsState.currentFile = null; // the open file may be gone: Save must not write it back
+  wsSetEditorStatus(r.site.status);
+  hint(`Updated: ${r.files} files${r.before ? ` (before: ${r.before})` : ''}.`
+    + (r.skippedCount ? ` ${r.skippedCount} skipped: ${r.skipped.join(', ')}${r.skippedCount > r.skipped.length ? '…' : ''}.` : '')
+    + (r.site.published ? ' Check the preview, then press Re-publish to make it live.' : ' Check the preview, then publish it.'));
+  wsRefreshPreview();
+  await wsReloadFiles(true);
+}
+
 async function wsImportZip() {
   const fileEl = document.getElementById('wsImportFile');
   const file = fileEl && fileEl.files && fileEl.files[0];
   const hint = document.getElementById('wsImportHint');
   if (!file) { if (hint) hint.textContent = 'Choose a .zip file first.'; return; }
   if (hint) hint.textContent = `Uploading ${file.name}…`;
-  // Binary body — can't use fetchJSON (it JSON-stringifies). Raw POST with cookie + Bearer auth.
-  const headers = { 'Content-Type': 'application/zip' };
-  const token = localStorage.getItem('ai-os-token');
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  let r;
-  try {
-    const buf = await file.arrayBuffer();
-    const res = await fetch(`/api/web-studio/import/archive?name=${encodeURIComponent(file.name.replace(/\.zip$/i, ''))}`,
-      { method: 'POST', credentials: 'same-origin', headers, body: buf });
-    r = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-  } catch (e) { r = { error: e.message }; }
+  const r = await wsUploadZip(`/api/web-studio/import/archive?name=${encodeURIComponent(file.name.replace(/\.zip$/i, ''))}`, file);
   if (r && r.error) { if (hint) hint.textContent = 'Import failed: ' + r.error; return; }
   if (hint) hint.textContent = 'Importing — the site will appear below and build automatically.';
   fileEl.value = '';
@@ -402,6 +435,9 @@ async function wsOpen(id) {
   document.getElementById('wsEditorTitle').textContent = site.name;
   wsSetEditorStatus(site.status);
   wsHint('');
+  document.getElementById('wsUpdateZipHint').textContent = '';
+  document.getElementById('wsUpdateZipFile').value = '';
+  wsRenderUpdateZip(site);
   wsRenderPublishState(site);
   wsRenderProvenance(site);
   wsRenderSecurity(site);

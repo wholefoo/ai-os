@@ -2956,8 +2956,8 @@ async function wsFinishImport(site, importPromise) {
   broadcast({ event: 'web_studio_site', data: site });
 }
 
-app.post('/api/web-studio/import/archive', requireClientOrAdmin, heavyLimiter,
-  express.raw({ type: ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'], limit: '30mb' }),
+const wsZipBody = express.raw({ type: ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'], limit: '30mb' });
+app.post('/api/web-studio/import/archive', requireClientOrAdmin, heavyLimiter, wsZipBody,
   (req, res) => {
     if (wsActiveCount(req.session) >= wsSiteLimit(req.session)) return res.status(403).json({ error: `Site limit reached (${wsSiteLimit(req.session)}).` });
     if (!req.body || !req.body.length) return res.status(400).json({ error: 'empty upload (send the .zip as the raw request body)' });
@@ -2965,6 +2965,28 @@ app.post('/api/web-studio/import/archive', requireClientOrAdmin, heavyLimiter,
     res.json({ ok: true, site });
     wsFinishImport(site, webStudioImport.importToWorkspace({ workspaceDir: wsWorkspaceDir(site.id), zipBuffer: req.body }));
   });
+
+// Replace an imported site's files with a new ZIP. It keeps its domain, and visitors see no change
+// until the site is published again, which goes through the publish gate as usual.
+app.post('/api/web-studio/sites/:id/update-archive', requireClientOrAdmin, heavyLimiter, wsZipBody, async (req, res) => {
+  const site = wsFindSite(req, res); if (!site) return;
+  if (site.kind !== 'imported') return res.status(400).json({ error: 'Only imported sites can be updated from a ZIP.' });
+  if (!req.body || !req.body.length) return res.status(400).json({ error: 'empty upload (send the .zip as the raw request body)' });
+  const idle = () => webStudioSites.includes(site) && site.kind === 'imported' && !['publishing', 'deleting', 'unpublishing'].includes(site.status);
+  if (!idle()) return res.status(409).json({ error: 'Site operation already in progress' });
+  const before = (site.importInfo || {}).files || null;
+  let r;
+  try { r = await webStudioImport.replaceFromZip({ workspaceDir: wsWorkspaceDir(site.id), zipBuffer: req.body, canSwap: idle }); }
+  catch (e) { return res.status(400).json({ error: e.message }); }
+  site.importInfo = { files: r.count, dropped: r.warnings.length, hasIndex: true };
+  site.lastBuiltAt = new Date().toISOString();
+  if (!['delete_failed', 'unpublish_failed'].includes(site.status)) { site.status = 'ready'; delete site.error; }
+  delete site.security; // that scan was of the files just replaced
+  saveState('web_studio_sites', webStudioSites);
+  logActivity('web-studio', `Site updated from a ZIP: ${site.name}`, { id: site.id });
+  broadcast({ event: 'web_studio_site', data: site });
+  res.json({ ok: true, site, files: r.count, before, skipped: r.warnings.slice(0, 5), skippedCount: r.warnings.length });
+});
 
 app.post('/api/web-studio/import/github', requireClientOrAdmin, heavyLimiter, (req, res) => {
   if (wsActiveCount(req.session) >= wsSiteLimit(req.session)) return res.status(403).json({ error: `Site limit reached (${wsSiteLimit(req.session)}).` });

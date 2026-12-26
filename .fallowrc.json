@@ -119,6 +119,7 @@
     "tools/test-run-history-durable.js",
     "tools/test-pipeline-memory.js",
     "tools/test-pipeline-events.js",
+    "tools/test-zip-update.js",
     "tools/test-zip-import.js",
     "tools/test-import-root.js",
     "tools/test-deps-installed.js",
